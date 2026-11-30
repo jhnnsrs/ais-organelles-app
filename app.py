@@ -44,10 +44,14 @@ from mikro.api.schema import (
     AnnotationDerivedFromInput,
     AnnotationKind,
     ArrayDataset,
+    ArrayDatasetFilter,
     AxisType,
     Blending,
     ColumnInput,
+    CoordinateAnchorInput,
     CoordinateInput,
+    DatasetDerivedFromInput,
+    DescendantOfInput,
     DimensionPartInput,
     File,
     MeshCollectionIdentifiesInput,
@@ -56,6 +60,8 @@ from mikro.api.schema import (
     PreferredView,
     ProjectionMode,
     Scene,
+    SegmentationInput,
+    SegmentationKind,
     SliceInput,
     TableDataset,
     TableDatasetExportOfInput,
@@ -63,9 +69,10 @@ from mikro.api.schema import (
     ValueRelation,
 )
 from mikro.arkitekt.specs import N_CHANNELS, N_SPACE_AXES, PathAnnotation, SingleChannelVolume
-from mikro.arkitekt.widgets import overlapping
+from mikro.arkitekt.widgets import lenses_related_to
 
 from ais_organelles_app import core
+from ais_organelles_app.compose import Overlap, paste
 from ais_organelles_app.centreline import resample_path, simplify, smooth
 from logos import declare_logos, logo_of
 
@@ -289,6 +296,7 @@ class Segmented:
     adjusted_path: Any
     ais_mesh: Any
     cluster_mesh: Any | None
+    cluster_labels: Any | None
     cluster_table: Any | None
     profile_table: Any
     found: AisTubeRun
@@ -358,6 +366,21 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
             mikro, ais_lens, path, to_lens_xyz(result.meshes, low_a, shape_a), "Organelles"
         )
 
+    cluster_labels = None
+    if result.n_clusters:
+        # On the AIS crop's grid, ids = the table's cluster_id: what `compose_instance_maps` pastes back.
+        cluster_labels = mikro.create_array_dataset(
+            data=xr.DataArray(result.labels.astype(np.uint32), dims=list(SPACE)),
+            scales=[],
+            name="Organelle labels",
+            axes=list(SPACE),
+            derived_from=[
+                ais_lens.derive_crop(dict(zip(SPACE, map(float, low_a), strict=True)), value_relation=ValueRelation.CATEGORIZED),
+                AnnotationDerivedFromInput(annotation=path.id, value_relation=ValueRelation.CATEGORIZED),
+            ],
+            anchors=[CoordinateAnchorInput(axis_anchors=[], segmentation=SegmentationInput(kind=SegmentationKind.INSTANCE))],
+        )
+
     task.progress(85, "Uploading the tables")
     settings = (
         f"diameter {params.diameter_um:g} µm, AIS Otsu ×{params.ais_scale:g}, organelle threshold ×{params.organelle_scale:g} "
@@ -402,7 +425,7 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
     found.ais_channel, found.cluster_channel = lens_label(ais_lens), lens_label(cluster_lens)
     return Segmented(
         name=name, adjusted_path=adjusted_path, ais_mesh=ais_mesh.lens(), cluster_mesh=cluster_mesh.lens() if cluster_mesh else None,
-        cluster_table=cluster_table, profile_table=profile_table, found=found, ais_box=(low_a, high_a), cluster_box=(low_c, high_c),
+        cluster_labels=cluster_labels, cluster_table=cluster_table, profile_table=profile_table, found=found, ais_box=(low_a, high_a), cluster_box=(low_c, high_c),
     )
 
 
@@ -414,8 +437,8 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
 @app.action(collections=["segment"], logo=logo_of("segment_ais_tube_along_path"))
 def segment_ais_tube_along_path(
     path: Annotated[PathAnnotation, Description("The PATH along the axon")],
-    ais_lens: Annotated[SingleChannelVolume, overlapping("path"), Description("The AIS channel (AnkyrinG, NaV)")],
-    cluster_lens: Annotated[SingleChannelVolume, overlapping("path"), Description("The organelle channel (synaptopodin, ...)")],
+    ais_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The AIS channel (AnkyrinG, NaV)")],
+    cluster_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The organelle channel (synaptopodin, ...)")],
     diameter_um: Annotated[float, Description("The tube round the path that holds the AIS, in µm")] = 3.0,
     threshold_scale: Annotated[float, Description("Scales the AIS threshold: below 1 grows the AIS, above 1 shrinks it")] = 1.0,
     cluster_threshold_scale: Annotated[float, Description("Scales the organelle threshold's height above the diffuse level inside the AIS: below 1 grows the organelles, above 1 shrinks them")] = 1.0,
@@ -682,8 +705,8 @@ def stage_channels(
 @app.action(collections=["segment"], logo=logo_of("segment_ais_tube_along_path"))
 def segment_ais_tube_into_scene(
     path: Annotated[PathAnnotation, Description("The PATH along the axon")],
-    ais_lens: Annotated[SingleChannelVolume, overlapping("path"), Description("The AIS channel (AnkyrinG, NaV)")],
-    cluster_lens: Annotated[SingleChannelVolume, overlapping("path"), Description("The organelle channel (synaptopodin, ...)")],
+    ais_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The AIS channel (AnkyrinG, NaV)")],
+    cluster_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The organelle channel (synaptopodin, ...)")],
     diameter_um: Annotated[float, Description("The tube round the path that holds the AIS, in µm")] = 3.0,
     threshold_scale: Annotated[float, Description("Scales the AIS threshold: below 1 grows the AIS, above 1 shrinks it")] = 1.0,
     cluster_threshold_scale: Annotated[float, Description("Scales the organelle threshold's height above the diffuse level inside the AIS: below 1 grows the organelles, above 1 shrinks them")] = 1.0,
@@ -794,6 +817,82 @@ def export_organelles(
             file_name=target.name,
             export_of=[TableDatasetExportOfInput(table_dataset=table) for table in tables],
         )
+
+
+@app.action(collections=["segment"])
+def compose_instance_maps(
+    lens: Annotated[SingleChannelVolume, Description("The image the maps were made from: the composite is on its grid")],
+    overlap: Annotated[Overlap, Description("Who keeps a voxel two maps claim")] = Overlap.FIRST,
+    depth: Annotated[int, Description("How many derivations below the image to look for maps")] = 5,
+    *,
+    mikro: Mikro,
+    task: Task,
+) -> tuple[
+    Annotated[ArrayDataset, Key("labels"), Description("Every instance map below the image, on its grid, ids unique")],
+    Annotated[TableDataset, Key("sources"), Description("Per instance id: the map and the id it came from")],
+]:
+    """Compose Instance Maps
+
+    Finds every instance segmentation computed from the image -- each path's organelle labels,
+    or any other map marked as one -- and pastes them onto the image's grid as one map. Each
+    map's ids are shifted past the previous one's, and a table says which map and id every
+    instance came from. A map composed from others is skipped, so running it again does not
+    count anything twice.
+    """
+    found = lens.derived(SegmentationKind.INSTANCE, depth=depth, placed=True, mikro=mikro)
+    # A composite is computed from the maps it holds: anything below another map is skipped.
+    below = {
+        child.id
+        for dataset, _ in found
+        for child in mikro.get_array_datasets(
+            filters=ArrayDatasetFilter(
+                descendant_of=DescendantOfInput(dataset=dataset.id, depth=depth),
+                segmentation=SegmentationKind.INSTANCE,
+            )
+        )
+    }
+    maps = [(dataset, frame) for dataset, frame in found if dataset.id not in below]
+    if not maps:
+        raise ValueError(f"No instance map was computed from '{lens_label(lens)}' within {depth} derivations.")
+
+    sizes = lens.xarray_data.sizes
+    target = np.zeros([sizes[axis] for axis in SPACE], dtype=np.uint32)
+    rows, used, next_id, clashes = [], [], 0, 0
+    for index, (dataset, frame) in enumerate(maps):
+        task.progress(int(90 * index / len(maps)), f"Pasting '{dataset.name}'")
+        if frame is None:
+            task.log(f"'{dataset.name}' ({dataset.id}) has no route onto the image; skipped.")
+            continue
+        labels = xr.DataArray(dataset.data, dims=list(dataset.axis_names)).transpose(*frame.columns).values
+        clashes += paste(target, SPACE, labels, frame.matrix, frame.offset, frame.axes, next_id, overlap)
+        ids = np.unique(labels[labels > 0])
+        rows += [(next_id + int(i), dataset.id, dataset.name, int(i)) for i in ids]
+        used.append(dataset)
+        next_id += int(ids.max()) if ids.size else 0
+    if clashes:
+        task.log(f"{clashes} voxels were claimed by two maps; {overlap.value.lower()} kept them.")
+
+    task.progress(92, "Uploading the composite")
+    composite = mikro.create_array_dataset(
+        data=xr.DataArray(target, dims=list(SPACE)),
+        scales=[],
+        name=f"Instances of {lens_label(lens)}",
+        axes=list(SPACE),
+        derived_from=[
+            lens.derive_crop({axis: 0.0 for axis in SPACE}, value_relation=ValueRelation.CATEGORIZED),
+            # Lineage only: each source is placed through its own edges, not again here.
+            *(DatasetDerivedFromInput(dataset=dataset.id, value_relation=ValueRelation.CATEGORIZED) for dataset in used),
+        ],
+        anchors=[CoordinateAnchorInput(axis_anchors=[], segmentation=SegmentationInput(kind=SegmentationKind.INSTANCE))],
+    )
+    sources = mikro.create_table_dataset(
+        name="Instance sources",
+        data=pd.DataFrame(rows, columns=["instance_id", "source_dataset", "source_name", "source_id"]),
+        columns=[ColumnInput(name="instance_id", axis_type=AxisType.INDEX, long_name="instance id")],
+        description=f"Per id of '{composite.name}': the instance map and the id it came from.",
+        derived_from=[composite.lens().derive(kind="UNMAPPABLE", value_relation=ValueRelation.TRANSFORMED, reason="per instance")],
+    )
+    return composite, sources
 
 
 # --------------------------------------------------------------------------- #
