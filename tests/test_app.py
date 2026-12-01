@@ -97,6 +97,9 @@ class StubLens:
     def derive(self, **kwargs):
         return ns(**kwargs)
 
+    def derive_crop(self, offset, **kwargs):
+        return ns(offset=offset, **kwargs)
+
 
 class StubMikro:
     """Answers what the action asks, and records what it creates."""
@@ -107,6 +110,7 @@ class StubMikro:
         self.annotations: list[dict[str, Any]] = []
         self.meshes: list[dict[str, Any]] = []
         self.tables: list[dict[str, Any]] = []
+        self.arrays: list[dict[str, Any]] = []
 
     def query(self, document, variables):
         if "RefinedOf" in document:
@@ -144,6 +148,10 @@ class StubMikro:
         number = len(self.meshes)
         return ns(id=f"collection-{number}", lens=lambda: ns(id=f"collection-{number}"))
 
+    def create_array_dataset(self, **kwargs):
+        self.arrays.append(kwargs)
+        return ns(id=f"array-{len(self.arrays)}")
+
     def create_table_dataset(self, **kwargs):
         self.tables.append(kwargs)
         return ns(id="table", axis_names=tuple(c.name for c in kwargs["columns"] if c.axis_type == AxisType.INDEX))
@@ -176,6 +184,8 @@ def test_two_channels_on_two_grids_read_only_round_the_path():
     # The AIS surface and the organelles: meshes in xyz, BY_DIMENSION to the AIS lens.
     assert len(mikro.meshes) == 2
     assert all(m["axes"] == list(XYZ) and m["derived_from"][0].kind == "BY_DIMENSION" for m in mikro.meshes)
+    # The organelles as a label map on the AIS crop's grid: one id per organelle, the table's cluster_id.
+    assert int(mikro.arrays[0]["data"].max()) == first.count
     assert set(mikro.tables[0]["data"]["cluster_id"]) == set(range(1, first.count + 1))
     # The organelle table is keyed by cluster_id, identified by the mesh collection.
     key = mikro.tables[0]["columns"][0]
