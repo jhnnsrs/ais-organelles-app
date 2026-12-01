@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.4.0 (2026-12-01)
+
+### Features
+
+- A clicked path shows its latest run's numbers, read from its tables
+  ([`30e2fc9`](https://github.com/jhnnsrs/ais-organelles-app/commit/30e2fc9ed255dade6060d981c5436d93caa492cc))
+
+
 ## v0.3.0 (2026-12-01)
 
 ### Features
