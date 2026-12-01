@@ -83,6 +83,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "arkitekt", extra = ["all"] },
+    { name = "arkitekt-spec" },
     { name = "dask", extra = ["array"] },
     { name = "fabriks" },
     { name = "mikro", extra = ["xarray"] },
@@ -102,9 +103,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "arkitekt", extras = ["all"], specifier = ">=19.0.0" },
+    { name = "arkitekt-spec", specifier = ">=14.3.0" },
     { name = "dask", extras = ["array"], specifier = ">=2026.8.0" },
     { name = "fabriks", specifier = ">=3.0.1" },
-    { name = "mikro", extras = ["xarray"], specifier = ">=15.4.0" },
+    { name = "mikro", extras = ["xarray"], specifier = ">=15.5.0" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "pint", specifier = ">=0.24" },
     { name = "pyarrow", specifier = ">=12.0.1" },
@@ -238,7 +240,7 @@ wheels = [
 
 [[package]]
 name = "arkitekt-spec"
-version = "14.1.0"
+version = "14.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -248,9 +250,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f6/e7/6230c39e75a2a591552eb9ce74bc113bbf054cdd12f32bf9c4eebb492bde/arkitekt_spec-14.1.0.tar.gz", hash = "sha256:bc355fd09dba92f787a61fb42e4fa8f5a4980e16c984873fe334554d8afaa7b0", size = 407464, upload-time = "2026-11-25T13:22:18.108Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/32/30/d059582244fdbafcb5857bd9632f7fd7779cc911f43e17dfbcfd52e59d4e/arkitekt_spec-14.3.0.tar.gz", hash = "sha256:9f357dd8a8bea6151ca2be53e9c8281e39f17a7eee7c7a0ad65871ac55553d3e", size = 408788, upload-time = "2026-12-01T16:38:17.185Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9e/31/b3e92e9e14f36f8afb7df3774860c4661712ca7e5279e6c898ac1ccc12de/arkitekt_spec-14.1.0-py3-none-any.whl", hash = "sha256:bfd580bd32cf5ba2aaf57196f735010b3ef1dd35e52cc190c0efe3ace2cf3971", size = 467457, upload-time = "2026-11-25T13:22:17.052Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/ed/962cbc0114cefae5b71e063833eeaf36fbe3821e11b5499ac6a8ee63c3c8/arkitekt_spec-14.3.0-py3-none-any.whl", hash = "sha256:5227f5d443b55e705174f9ed1d37065ee2307689729e8cc241ce08b1bb195834", size = 468797, upload-time = "2026-12-01T16:38:15.798Z" },
 ]
 
 [[package]]
@@ -838,7 +840,7 @@ wheels = [
 
 [[package]]
 name = "mikro"
-version = "15.4.0"
+version = "15.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "arkitekt-spec" },
@@ -852,9 +854,9 @@ dependencies = [
     { name = "websockets" },
     { name = "zarr" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ba/09/a0c6e011ea912fce5a30d7ff25325b7d2b287aad0a266c3767cf2be202c4/mikro-15.4.0.tar.gz", hash = "sha256:69d408cee301cabe18e2c4d33273c28ba9c41a711cda0bf8309e474c35bff1d5", size = 561813, upload-time = "2026-12-01T15:41:03.571Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/37/7e94dba82651317ab7bee529f4685059ce9296d4c74627cdf933c7e3b252/mikro-15.5.0.tar.gz", hash = "sha256:3df455a2464130814e5b3650bbb1cc2a27e2afcb8d7777954503e66ac651549e", size = 561933, upload-time = "2026-12-01T17:24:03.988Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/25/f2/03751d4122cb2b5c5c836be693305f68731d4f3ab5609284366f94c3a491/mikro-15.4.0-py3-none-any.whl", hash = "sha256:6f9e12bb9eb58efe90d86cfaec06e95e0b5c2594480c5233750c6aa9dea2861a", size = 582287, upload-time = "2026-12-01T15:41:01.921Z" },
+    { url = "https://files.pythonhosted.org/packages/47/d0/13967746a128467a0b24fd5c2d3976b01b86d6ebd60b6e564ba32d86aa7e/mikro-15.5.0-py3-none-any.whl", hash = "sha256:d9dcfbbf0f4514e0bdbfc8e7f480245a2c1db27d21a254c491fb7d979a524dd8", size = 582407, upload-time = "2026-12-01T17:24:02.538Z" },
 ]
 
 [package.optional-dependencies]

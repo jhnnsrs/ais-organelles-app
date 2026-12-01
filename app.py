@@ -208,6 +208,7 @@ _CLUSTER_LONG = {
 }
 _BIN_LONG = {
     "arclength_um": ("bin centre arclength", 1),
+    "bin_end_um": ("bin end arclength", 1),
     "ais_volume_um3": ("AIS volume in the bin", 3),
     "ais_radius_um": ("AIS equivalent radius", 1),
     "cluster_volume_um3": ("organelle volume in the bin", 3),
@@ -1022,6 +1023,8 @@ WORKBENCH = """
   <local name="ais_pick" kind="STRING" nullable />
   <local name="organelle_pick" kind="STRING" nullable />
   <local name="selected" nullable />
+  <local name="organelle_rows" nullable />
+  <local name="profile_rows" nullable />
   <local name="diameter" like="self.segment_ais_tube_into_scene.diameter_um" />
   <local name="ais_scale" like="self.segment_ais_tube_into_scene.threshold_scale" />
   <local name="organelle_scale" like="self.segment_ais_tube_into_scene.cluster_threshold_scale" />
@@ -1033,7 +1036,7 @@ WORKBENCH = """
   <query name="channels" service="mikro" document='query AisChannelsOf($dataset: ID!) { all: lenses(filters: {kind: ARRAY, dataset: $dataset, cropped: false, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, ordering: [{id: ASC}], pagination: {limit: 24}) { id title ... on ArrayLens { displayColor(format: CSS) } } arrayDataset(id: $dataset) { first: channelLens(index: 0) { id } second: channelLens(index: 1) { id } } }'>
     <var key="dataset" value={args.dataset.object} />
   </query>
-  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path, createdWithApp: "ais-organelles-app"}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id } }'>
+  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path, createdWithApp: "ais-organelles-app"}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id createdThrough { organelles: tableDatasets(filters: {name: {exact: "Organelles"}}, pagination: {limit: 1}) { id rowCount } profile: tableDatasets(filters: {name: {exact: "AIS Profile"}}, pagination: {limit: 1}) { id description } } } }'>
     <var key="path" value={selected.annotation.object} />
   </query>
   <Toast task={removed}>
@@ -1224,7 +1227,18 @@ WORKBENCH = """
               </ResizablePanel>
               <ResizableHandle withHandle={true} />
               <ResizablePanel defaultSize={42} minSize={15}>
-                <Tabs defaultValue="results" className="flex h-full flex-col overflow-y-auto p-3">
+                <div className="flex h-full flex-col">
+                <if when={logic.all(values: [selected.annotation != null, logic.any(values: queries.runs.value.scenes)])}>
+                  <foreach items={queries.runs.value.scenes} let="found" key={found.id}>
+                    <foreach items={found.createdThrough.organelles} let="organelles" key={organelles.id}>
+                      <TableRows value={logic.coalesce(values: [{object: organelles.id, __identifier: "@mikro/tabledataset"}])} columns={["cluster_id", "arclength_um", "volume_um3", "depth_um", "mean_intensity"]} orderBy="arclength_um" limit={1000} bind={organelle_rows} clearOnUnmount={true} />
+                    </foreach>
+                    <foreach items={found.createdThrough.profile} let="profile" key={profile.id}>
+                      <TableRows value={logic.coalesce(values: [{object: profile.id, __identifier: "@mikro/tabledataset"}])} columns={["arclength_um", "ais_radius_um", "cluster_fraction"]} orderBy="arclength_um" limit={1000} bind={profile_rows} clearOnUnmount={true} />
+                    </foreach>
+                  </foreach>
+                </if>
+                <Tabs defaultValue="results" className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
                   <TabsList>
                     <TabsTrigger value="results" label="Results" icon="bar-chart" />
                     <TabsTrigger value="organelles" label="Organelles" icon="table" />
@@ -1232,43 +1246,60 @@ WORKBENCH = """
                   </TabsList>
 
                   <TabsContent value="results" className="flex flex-col gap-3 pt-3">
-                    <if when={self.tasks.segment_ais_tube_into_scene.returns.summary != null}>
-                      <p className="truncate text-xs text-muted-foreground">Along {self.tasks.segment_ais_tube_into_scene.returns.summary.path}: {self.tasks.segment_ais_tube_into_scene.returns.summary.cluster_channel} inside {self.tasks.segment_ais_tube_into_scene.returns.summary.ais_channel}</p>
-                      <div className="flex flex-wrap gap-2">
-                        <div className="flex min-w-[8rem] flex-1 flex-col rounded-xl border bg-card p-3">
-                          <p className="text-2xl font-semibold leading-none tracking-tight tabular-nums">{self.tasks.segment_ais_tube_into_scene.returns.summary.count}</p>
-                          <p className="mt-1 text-[11px] text-muted-foreground">organelles</p>
+                    <if when={logic.all(values: [selected.annotation != null, logic.any(values: queries.runs.value.scenes)])}>
+                      <foreach items={queries.runs.value.scenes} let="found" key={found.id}>
+                        <div className="flex flex-wrap gap-2">
+                          <foreach items={found.createdThrough.organelles} let="organelles" key={organelles.id}>
+                            <foreach items={[{stat: "rows", label: "organelles"}, {column: "volume_um3", stat: "mean", label: "mean organelle volume", digits: 3}, {column: "volume_um3", stat: "sum", label: "organelle volume, together"}, {column: "depth_um", stat: "mean", label: "mean depth inside the AIS edge"}]} let="card" key={card.label}>
+                              <TableStat value={logic.coalesce(values: [{object: organelles.id, __identifier: "@mikro/tabledataset"}])} column={card.column} stat={card.stat} label={card.label} digits={card.digits} />
+                            </foreach>
+                          </foreach>
+                          <if when={logic.any(values: found.createdThrough.organelles)}>
+                            <else>
+                              <div className="flex min-w-[8rem] flex-1 flex-col rounded-xl border bg-card p-3">
+                                <p className="text-2xl font-semibold leading-none tracking-tight tabular-nums">0</p>
+                                <p className="mt-1 text-[11px] text-muted-foreground">organelles</p>
+                              </div>
+                            </else>
+                          </if>
+                          <foreach items={found.createdThrough.profile} let="profile" key={profile.id}>
+                            <foreach items={[{column: "bin_end_um", stat: "max", label: "AIS length", digits: 1}, {column: "ais_radius_um", stat: "mean", label: "mean AIS radius"}, {column: "density_per_um", stat: "mean", label: "organelles per length"}, {column: "cluster_fraction", stat: "mean", label: "organelle fraction of the AIS", digits: 3}]} let="card" key={card.label}>
+                              <TableStat value={logic.coalesce(values: [{object: profile.id, __identifier: "@mikro/tabledataset"}])} column={card.column} stat={card.stat} label={card.label} digits={card.digits} />
+                            </foreach>
+                          </foreach>
                         </div>
-                        <div className="flex min-w-[8rem] flex-1 flex-col rounded-xl border bg-card p-3">
-                          <p className="text-2xl font-semibold leading-none tracking-tight tabular-nums">{fmt.number(value: self.tasks.segment_ais_tube_into_scene.returns.summary.length, digits: 1)}</p>
-                          <p className="mt-1 text-[11px] text-muted-foreground">µm of AIS</p>
+                        <if when={organelle_rows.data != null}>
+                          <p className="text-xs font-medium text-muted-foreground">Organelle volume along the path</p>
+                          <Chart type="bar" data={organelle_rows.data.rows} categoryKey="cluster_id" series={[{key: "volume_um3", label: "Volume (µm³)"}]} height={160} />
+                        </if>
+                        <if when={profile_rows.data != null}>
+                          <p className="text-xs font-medium text-muted-foreground">AIS radius along the path</p>
+                          <Chart type="line" data={profile_rows.data.rows} categoryKey="arclength_um" series={[{key: "ais_radius_um", label: "Radius (µm)"}]} height={160} />
+                        </if>
+                        <foreach items={found.createdThrough.profile} let="profile" key={profile.id}>
+                          <p className="text-xs text-muted-foreground">{profile.description}</p>
+                        </foreach>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <foreach items={found.createdThrough.organelles} let="organelles" key={organelles.id}>
+                            <StructureDisplay value={logic.coalesce(values: [{object: organelles.id, __identifier: "@mikro/tabledataset"}])} variant="chip" link={true} />
+                          </foreach>
+                          <foreach items={found.createdThrough.profile} let="profile" key={profile.id}>
+                            <StructureDisplay value={logic.coalesce(values: [{object: profile.id, __identifier: "@mikro/tabledataset"}])} variant="chip" link={true} />
+                          </foreach>
+                          <StructureDisplay value={logic.coalesce(values: [{object: found.id, __identifier: "@mikro/scene"}])} variant="chip" link={true} />
                         </div>
-                        <div className="flex min-w-[8rem] flex-1 flex-col rounded-xl border bg-card p-3">
-                          <p className="text-2xl font-semibold leading-none tracking-tight tabular-nums">{fmt.number(value: self.tasks.segment_ais_tube_into_scene.returns.summary.mean_radius, digits: 2)}</p>
-                          <p className="mt-1 text-[11px] text-muted-foreground">µm mean radius</p>
-                        </div>
-                        <div className="flex min-w-[8rem] flex-1 flex-col rounded-xl border bg-card p-3">
-                          <p className="text-2xl font-semibold leading-none tracking-tight tabular-nums">{fmt.number(value: self.tasks.segment_ais_tube_into_scene.returns.summary.density_per_length, digits: 2)}</p>
-                          <p className="mt-1 text-[11px] text-muted-foreground">organelles per µm</p>
-                        </div>
-                      </div>
-                      <if when={self.tasks.segment_ais_tube_into_scene.returns.summary.count > 0}>
-                        <Chart type="bar" data={self.tasks.segment_ais_tube_into_scene.returns.summary.clusters} categoryKey="label" series={[{key: "volume", label: "Volume (µm³)"}]} height={180} />
-                      </if>
-                      <p className="text-xs text-muted-foreground">AIS threshold {self.tasks.segment_ais_tube_into_scene.returns.summary.ais_threshold}, organelle threshold {self.tasks.segment_ais_tube_into_scene.returns.summary.threshold} ({self.tasks.segment_ais_tube_into_scene.returns.summary.cluster_threshold_source}) over a diffuse level of {self.tasks.segment_ais_tube_into_scene.returns.summary.cluster_background}</p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StructureDisplay value={self.tasks.segment_ais_tube_into_scene.returns.organelle_table} variant="chip" link={true} />
-                        <StructureDisplay value={self.tasks.segment_ais_tube_into_scene.returns.profile_table} variant="chip" link={true} />
-                        <StructureDisplay value={self.tasks.segment_ais_tube_into_scene.returns.scene} variant="chip" link={true} />
-                      </div>
+                      </foreach>
+                      <else when={selected.annotation != null}>
+                        <Empty icon="bar-chart" title="Not segmented yet" description="This path has no run of this app yet. Segment it to see its numbers here." />
+                      </else>
                       <else>
-                        <Empty icon="bar-chart" title="No results yet" description="The numbers of the latest run show up here." />
+                        <Empty icon="bar-chart" title="No path selected" description="Click a path on the left: the numbers of its latest run show up here." />
                       </else>
                     </if>
                   </TabsContent>
 
                   <TabsContent value="organelles" className="pt-3">
-                    <if when={self.tasks.segment_ais_tube_into_scene.returns.summary.count > 0}>
+                    <if when={organelle_rows.data != null}>
                       <Table>
                         <TableHeader>
                           <TableRow>
@@ -1280,19 +1311,19 @@ WORKBENCH = """
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          <foreach items={self.tasks.segment_ais_tube_into_scene.returns.summary.clusters} let="row" key={row.cluster}>
+                          <foreach items={organelle_rows.data.rows} let="row" key={row.cluster_id}>
                             <TableRow>
-                              <TableCell text={row.cluster} />
-                              <TableCell text={row.arclength} align="end" />
-                              <TableCell text={row.volume} align="end" />
-                              <TableCell text={row.depth} align="end" />
-                              <TableCell text={row.intensity} align="end" />
+                              <TableCell text={row.cluster_id} />
+                              <TableCell text={fmt.number(value: row.arclength_um, digits: 2)} align="end" />
+                              <TableCell text={fmt.number(value: row.volume_um3, digits: 3)} align="end" />
+                              <TableCell text={fmt.number(value: row.depth_um, digits: 3)} align="end" />
+                              <TableCell text={fmt.number(value: row.mean_intensity, digits: 1)} align="end" />
                             </TableRow>
                           </foreach>
                         </TableBody>
                       </Table>
                       <else>
-                        <Empty icon="table" title="No organelles" description="The organelles of the latest run are listed here, in path order." />
+                        <Empty icon="table" title="No organelles" description="Click a path: the organelles of its latest run are listed here, in path order." />
                       </else>
                     </if>
                   </TabsContent>
@@ -1321,6 +1352,7 @@ WORKBENCH = """
                     </Field>
                   </TabsContent>
                 </Tabs>
+                </div>
               </ResizablePanel>
             </Resizable>
           </div>

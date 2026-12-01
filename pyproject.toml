@@ -6,10 +6,12 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "arkitekt[all]>=19.0.0",
+    # The workbench draws its stat cards with TableStat, which the catalog has from 14.3.
+    "arkitekt-spec>=14.3.0",
     "dask[array]>=2026.8.0",
     # The surfaces go up as mesh collections; fabriks brings trimesh and fast-simplification.
     "fabriks>=3.0.1",
-    "mikro[xarray]>=15.4.0",
+    "mikro[xarray]>=15.5.0",
     # The two tables: mikro converts a DataFrame to parquet with these.
     "pandas>=2.2",
     "pyarrow>=12.0.1",

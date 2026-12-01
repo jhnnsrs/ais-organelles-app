@@ -274,7 +274,7 @@ CLUSTER_COLUMNS = [
     "centroid_z_um", "centroid_y_um", "centroid_x_um", "radial_um", "depth_um",
 ]
 BIN_COLUMNS = [
-    "bin", "arclength_um", "ais_volume_um3", "ais_radius_um", "cluster_volume_um3", "cluster_fraction",
+    "bin", "arclength_um", "bin_end_um", "ais_volume_um3", "ais_radius_um", "cluster_volume_um3", "cluster_fraction",
     "n_clusters", "density_per_um",
 ]
 
@@ -327,6 +327,7 @@ def _bins(
         out.append({
             "bin": b,
             "arclength_um": 0.5 * (start + end),
+            "bin_end_um": end,
             "ais_volume_um3": float(ais[b]),
             "ais_radius_um": float(np.sqrt(ais[b] / (np.pi * span))),
             "cluster_volume_um3": float(organelle[b]),
