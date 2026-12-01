@@ -2,6 +2,27 @@
 
 <!-- version list -->
 
+## v0.2.0 (2026-12-01)
+
+### Bug Fixes
+
+- Runs on mikro 15.2
+  ([`1ab3047`](https://github.com/jhnnsrs/ais-organelles-app/commit/1ab3047279584fc153d1456f246552c1aa9c0947))
+
+### Features
+
+- Organelle label maps are uploaded and composed into one instance map
+  ([`5e01771`](https://github.com/jhnnsrs/ais-organelles-app/commit/5e01771c23cb016bd9932765e499d49f31ac26ce))
+
+- The workbench opens on the image's default scene and shows a clicked path's run
+  ([`d60a0c3`](https://github.com/jhnnsrs/ais-organelles-app/commit/d60a0c3dfb2e7be4985c178c099abccaf6536ddc))
+
+### Testing
+
+- The stubbed mikro takes the organelle label map
+  ([`6191b31`](https://github.com/jhnnsrs/ais-organelles-app/commit/6191b31f6142f4add9c2813aefab7e2b237713c4))
+
+
 ## v0.1.1 (2026-11-25)
 
 ### Bug Fixes
