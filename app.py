@@ -104,6 +104,9 @@ app = App(
 )
 declare_logos(app)
 
+#: The channels the path was drawn over, whole: the crops a run scene cuts are left out.
+CHANNEL_ALONG_PATH = lenses_related_to("path", cropped=False)
+
 
 # --------------------------------------------------------------------------- #
 # Reading
@@ -437,8 +440,8 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
 @app.action(collections=["segment"], logo=logo_of("segment_ais_tube_along_path"))
 def segment_ais_tube_along_path(
     path: Annotated[PathAnnotation, Description("The PATH along the axon")],
-    ais_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The AIS channel (AnkyrinG, NaV)")],
-    cluster_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The organelle channel (synaptopodin, ...)")],
+    ais_lens: Annotated[SingleChannelVolume, CHANNEL_ALONG_PATH, Description("The AIS channel (AnkyrinG, NaV)")],
+    cluster_lens: Annotated[SingleChannelVolume, CHANNEL_ALONG_PATH, Description("The organelle channel (synaptopodin, ...)")],
     diameter_um: Annotated[float, Description("The tube round the path that holds the AIS, in µm")] = 3.0,
     threshold_scale: Annotated[float, Description("Scales the AIS threshold: below 1 grows the AIS, above 1 shrinks it")] = 1.0,
     cluster_threshold_scale: Annotated[float, Description("Scales the organelle threshold's height above the diffuse level inside the AIS: below 1 grows the organelles, above 1 shrinks them")] = 1.0,
@@ -514,10 +517,6 @@ query SearchChannelsOfDataset($search: String, $values: [ID!], $requires: [Descr
 
 VOLUME_PICKER = StructurePicker(_CHANNEL_VOLUMES, "mikro")
 CHANNEL_OF_DATASET = StructurePicker(_CHANNELS_OF_DATASET, "mikro", ["dataset"])
-
-#: How both scenes draw the pair: the AIS green, the organelle magenta, blended additively.
-AIS_COLOR = [0, 255, 0, 255]
-ORGANELLE_COLOR = [255, 0, 255, 255]
 
 #: The scenes showing a lens, each with what its layers draw.
 _SCENES_OF_LENS = """
@@ -620,6 +619,11 @@ def crop_of(mikro: Mikro, lens: Any, box: tuple[np.ndarray, np.ndarray], pinned:
     return mikro.create_lens(lens=lens.id, slices=slices)
 
 
+def tint_of(layer: Any) -> dict[str, Any]:
+    """A mesh layer's colour from the channel layer it outlines: its tint, or nothing (the server's default)."""
+    return {"material_color": list(layer.color)} if layer.color else {}
+
+
 def stage_run(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_lens: Any, out: Segmented) -> Any:
     """A 3D scene of one run: both channels cut to the box round the path, the AIS, the organelles and the adjusted path.
 
@@ -637,16 +641,18 @@ def stage_run(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_lens: 
         blending=Blending.ADDITIVE,
         preferred_view=PreferredView.THREE_D,
     )
-    channels = ((ais_lens, out.ais_box, AIS_COLOR), (cluster_lens, out.cluster_box, ORGANELLE_COLOR))
-    for order, (lens, box, color) in enumerate(channels):
+    # No colours: the server draws each crop as its channel was declared (the dataset's own scene).
+    ais_layer, cluster_layer = (
         mikro.create_volume_layer(
             lens=crop_of(mikro, lens, box, pinned_of(path, lens)).id, scene=scene.id, mode=ProjectionMode.MIP,
-            color=color, blending=Blending.ADDITIVE, visible=True, order=order,
+            blending=Blending.ADDITIVE, visible=True, order=order,
         )
-    # The AIS see-through, so the organelles inside it show.
-    mikro.create_mesh_layer(scene=scene.id, lens=out.ais_mesh.id, material_color=AIS_COLOR, opacity=0.3, visible=True, order=2)
+        for order, (lens, box) in enumerate(((ais_lens, out.ais_box), (cluster_lens, out.cluster_box)))
+    )
+    # Each surface in its channel's tint, if it has one; the AIS see-through, so the organelles inside it show.
+    mikro.create_mesh_layer(scene=scene.id, lens=out.ais_mesh.id, opacity=0.3, visible=True, order=2, **tint_of(ais_layer))
     if out.cluster_mesh is not None:
-        mikro.create_mesh_layer(scene=scene.id, lens=out.cluster_mesh.id, material_color=ORGANELLE_COLOR, visible=True, order=3)
+        mikro.create_mesh_layer(scene=scene.id, lens=out.cluster_mesh.id, visible=True, order=3, **tint_of(cluster_layer))
     if drawn_in:
         # Drawn on the scene, into its own collection: that copies the world's axes, as the
         # collection the path was drawn into did, so the vertices are the same numbers.
@@ -674,8 +680,8 @@ def stage_channels(
 ) -> Annotated[Scene, Key("scene"), Description("A scene of the two channels, one layer each, to trace paths in")]:
     """Stage Channels
 
-    Shows the AIS channel in green and the organelle channel in magenta, one layer each,
-    in a 3D scene to trace paths in. The scene stands over the dataset's physical space when
+    Shows the AIS channel and the organelle channel, one layer each and drawn as the
+    dataset declares them, in a 3D scene to trace paths in. The scene stands over the dataset's physical space when
     it has one, so paths drawn there are in micrometres. A pair that was staged before
     gets its scene back, with the paths traced in it
     """
@@ -695,18 +701,65 @@ def stage_channels(
         # Through z: an axon leaves any one slice, so its path is traced in 3D.
         preferred_view=PreferredView.THREE_D,
     )
-    for order, (lens, color) in enumerate(((ais_lens, AIS_COLOR), (cluster_lens, ORGANELLE_COLOR))):
+    for order, lens in enumerate((ais_lens, cluster_lens)):
         mikro.create_volume_layer(
-            lens=lens.id, scene=scene.id, mode=ProjectionMode.MIP, color=color, blending=Blending.ADDITIVE, visible=True, order=order,
+            lens=lens.id, scene=scene.id, mode=ProjectionMode.MIP, blending=Blending.ADDITIVE, visible=True, order=order,
         )
     return scene
+
+
+#: The scene a dataset opens on: the one it nominates.
+_DEFAULT_SCENE = """
+query DefaultSceneOf($id: ID!) {
+  arrayDataset(id: $id) {
+    defaultScene {
+      id
+    }
+  }
+}
+"""
+
+
+@app.action(collections=["display"])
+def open_image(
+    dataset: Annotated[ChannelVolume, VOLUME_PICKER, Description("The z-stack to open")],
+    *,
+    mikro: Mikro,
+    task: Task,
+) -> tuple[
+    Annotated[Scene, Key("scene"), Description("The image's default scene, made now when it had none")],
+    Annotated[SingleChannelVolume, Key("ais_lens"), Description("Its first channel, offered as the AIS channel")],
+    Annotated[SingleChannelVolume, Key("cluster_lens"), Description("Its second channel, offered as the organelle channel")],
+]:
+    """Open Image
+
+    Opens the image on its default scene, each channel drawn as its default display says.
+    An image without one gets a scene staged and nominated, so it opens on that next time.
+    Offers its first two channels as the AIS and the organelle channel
+    """
+    result = mikro.rath.query(_DEFAULT_SCENE, {"id": str(dataset.id)})
+    nominated = ((((result.data or {}).get("arrayDataset") or {}).get("defaultScene")) or {}).get("id")
+    whole = dataset.lens()
+    if nominated is not None:
+        scene = mikro.get_scene(nominated)
+    else:
+        task.log(f"'{dataset.name}' has no default scene yet: staging one and nominating it.")
+        scene = mikro.create_scene_from_lens(lens=whole.id, nominate=True)
+    channel = next(iter(whole.axes_of_type(AxisType.CHANNEL)), None)
+    if channel is None:
+        raise ValueError(f"'{dataset.name}' has no channel axis: there are no channels to pick.")
+    ais_lens, cluster_lens = (
+        mikro.create_lens(dataset=dataset.id, slices=[SliceInput(axis=channel, start=index, stop=index + 1, step=1)])
+        for index in (0, 1)
+    )
+    return scene, ais_lens, cluster_lens
 
 
 @app.action(collections=["segment"], logo=logo_of("segment_ais_tube_along_path"))
 def segment_ais_tube_into_scene(
     path: Annotated[PathAnnotation, Description("The PATH along the axon")],
-    ais_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The AIS channel (AnkyrinG, NaV)")],
-    cluster_lens: Annotated[SingleChannelVolume, lenses_related_to("path"), Description("The organelle channel (synaptopodin, ...)")],
+    ais_lens: Annotated[SingleChannelVolume, CHANNEL_ALONG_PATH, Description("The AIS channel (AnkyrinG, NaV)")],
+    cluster_lens: Annotated[SingleChannelVolume, CHANNEL_ALONG_PATH, Description("The organelle channel (synaptopodin, ...)")],
     diameter_um: Annotated[float, Description("The tube round the path that holds the AIS, in µm")] = 3.0,
     threshold_scale: Annotated[float, Description("Scales the AIS threshold: below 1 grows the AIS, above 1 shrinks it")] = 1.0,
     cluster_threshold_scale: Annotated[float, Description("Scales the organelle threshold's height above the diffuse level inside the AIS: below 1 grows the organelles, above 1 shrinks them")] = 1.0,
@@ -914,6 +967,12 @@ WORKBENCH = """
   <local name="organelle_scale" like="self.segment_ais_tube_into_scene.cluster_threshold_scale" />
   <local name="same" like="self.segment_ais_tube_into_scene.max_same_distance_um" />
   <local name="smallest" like="self.segment_ais_tube_into_scene.min_volume_um3" />
+  <query name="home" service="mikro" document='query AisHome($id: ID!) { arrayDataset(id: $id) { defaultScene { id } } }'>
+    <var key="id" value={args.dataset.object} />
+  </query>
+  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id } }'>
+    <var key="path" value={selected.annotation.object} />
+  </query>
   <Toast task={exported}>
     <done>The organelles are exported: the CSV is linked in the header.</done>
     <failed>{exported.error}</failed>
@@ -940,8 +999,8 @@ WORKBENCH = """
           <Button
             variant="outline"
             icon={exported.running ? "loader" : "download"}
-            disabled={staged.returns.scene == null || exported.running}
-            onClick={self.export_organelles(scene: staged.returns.scene) into exported}
+            disabled={logic.coalesce(values: [opened.returns.scene, queries.home.value.arrayDataset.defaultScene != null ? {object: queries.home.value.arrayDataset.defaultScene.id, __identifier: "@mikro/scene"} : null]) == null || exported.running}
+            onClick={self.export_organelles(scene: logic.coalesce(values: [opened.returns.scene, queries.home.value.arrayDataset.defaultScene != null ? {object: queries.home.value.arrayDataset.defaultScene.id, __identifier: "@mikro/scene"} : null])) into exported}
           >{exported.running ? exported.message ?? "Exporting" : "Export CSV"}</Button>
         </div>
       </div>
@@ -952,31 +1011,31 @@ WORKBENCH = """
             <div className="flex flex-wrap items-end gap-2 border-b p-3">
               <div className="flex min-w-[10rem] flex-1 flex-col gap-1">
                 <span className="text-xs text-muted-foreground">AIS channel</span>
-                <StructurePicker identifier="@mikro/arraylens" ward="mikro" bind={ais} variables={logic.coalesce(values: [{dataset: args.dataset}])} placeholder="AnkyrinG, NaV" query='query AisChannels($search: String, $values: [ID!], $dataset: ID!, $limit: Int, $offset: Int = 0) { options: lenses(filters: {kind: ARRAY, dataset: $dataset, search: $search, ids: $values, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, pagination: {limit: $limit, offset: $offset}) { value: id label } }' />
+                <StructurePicker identifier="@mikro/arraylens" ward="mikro" bind={ais} value={logic.coalesce(values: [ais, opened.returns.ais_lens])} variables={logic.coalesce(values: [{dataset: args.dataset}])} placeholder="AnkyrinG, NaV" query='query AisChannels($search: String, $values: [ID!], $dataset: ID!, $limit: Int, $offset: Int = 0) { options: lenses(filters: {kind: ARRAY, dataset: $dataset, search: $search, ids: $values, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, pagination: {limit: $limit, offset: $offset}) { value: id label } }' />
               </div>
               <div className="flex min-w-[10rem] flex-1 flex-col gap-1">
                 <span className="text-xs text-muted-foreground">Organelle channel</span>
-                <StructurePicker identifier="@mikro/arraylens" ward="mikro" bind={organelle} variables={logic.coalesce(values: [{dataset: args.dataset}])} placeholder="Synaptopodin" query='query OrganelleChannels($search: String, $values: [ID!], $dataset: ID!, $limit: Int, $offset: Int = 0) { options: lenses(filters: {kind: ARRAY, dataset: $dataset, search: $search, ids: $values, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, pagination: {limit: $limit, offset: $offset}) { value: id label } }' />
+                <StructurePicker identifier="@mikro/arraylens" ward="mikro" bind={organelle} value={logic.coalesce(values: [organelle, opened.returns.cluster_lens])} variables={logic.coalesce(values: [{dataset: args.dataset}])} placeholder="Synaptopodin" query='query OrganelleChannels($search: String, $values: [ID!], $dataset: ID!, $limit: Int, $offset: Int = 0) { options: lenses(filters: {kind: ARRAY, dataset: $dataset, search: $search, ids: $values, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, pagination: {limit: $limit, offset: $offset}) { value: id label } }' />
               </div>
               <Button
-                icon={staged.running ? "loader" : "layers"}
-                disabled={ais == null || organelle == null || staged.running}
-                onClick={self.stage_channels(dataset: args.dataset, ais_lens: ais, cluster_lens: organelle) into staged}
-              >Show</Button>
+                icon={opened.running ? "loader" : "layers"}
+                disabled={opened.running}
+                onClick={self.open_image(dataset: args.dataset) into opened}
+              >Open</Button>
             </div>
-            <if when={staged.failed}>
+            <if when={opened.failed}>
               <div className="flex gap-2 border-b border-destructive/40 bg-destructive/10 p-2 text-destructive">
                 <Icon name="alert-triangle" size={14} className="mt-0.5 shrink-0" />
-                <p className="min-w-0 whitespace-pre-wrap break-words font-mono text-[11px]">{staged.error}</p>
+                <p className="min-w-0 whitespace-pre-wrap break-words font-mono text-[11px]">{opened.error}</p>
               </div>
             </if>
             <div className="min-h-0 flex-1">
-              <if when={staged.returns.scene != null}>
+              <if when={logic.coalesce(values: [opened.returns.scene, queries.home.value.arrayDataset.defaultScene != null ? {object: queries.home.value.arrayDataset.defaultScene.id, __identifier: "@mikro/scene"} : null]) != null}>
                 <MikroScene
-                  value={staged.returns.scene}
+                  value={logic.coalesce(values: [opened.returns.scene, queries.home.value.arrayDataset.defaultScene != null ? {object: queries.home.value.arrayDataset.defaultScene.id, __identifier: "@mikro/scene"} : null])}
                   bind={selected}
                   className="h-full"
-                  onAnnotation={self.segment_ais_tube_into_scene(path: event.annotation, ais_lens: staged.args.ais_lens, cluster_lens: staged.args.cluster_lens, diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into run}
+                  onAnnotation={self.segment_ais_tube_into_scene(path: event.annotation, ais_lens: logic.coalesce(values: [ais, opened.returns.ais_lens]), cluster_lens: logic.coalesce(values: [organelle, opened.returns.cluster_lens]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into run}
                 >
                   <div className="flex h-full flex-col">
                     <div className="min-h-0 flex-1">
@@ -989,14 +1048,14 @@ WORKBENCH = """
                         variant="secondary"
                         icon="refresh"
                         disabled={selected.annotation == null || self.tasks.segment_ais_tube_into_scene.running}
-                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: staged.args.ais_lens, cluster_lens: staged.args.cluster_lens, diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into again}
+                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: logic.coalesce(values: [ais, opened.returns.ais_lens]), cluster_lens: logic.coalesce(values: [organelle, opened.returns.cluster_lens]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into again}
                       >Segment the selected path again</Button>
                     </div>
                   </div>
                 </MikroScene>
                 <else>
                   <div className="flex h-full items-center justify-center p-6">
-                    <Empty icon="layers" title="Pick the two channels" description="Choose the AIS channel and the organelle channel of this image and press Show. They open as a scene to trace axons in." />
+                    <Empty icon="layers" title="Open the image" description="Press Open: the image opens on its default scene, staged now if it has none, with its first two channels picked as the AIS and the organelle channel. Change either above." />
                   </div>
                 </else>
               </if>
@@ -1023,21 +1082,46 @@ WORKBENCH = """
             </if>
             <Resizable direction="column" className="min-h-0 flex-1">
               <ResizablePanel defaultSize={58} minSize={20}>
-                <if when={self.tasks.segment_ais_tube_into_scene.returns.scene != null}>
-                  <MikroScene value={self.tasks.segment_ais_tube_into_scene.returns.scene} className="h-full">
+                <if when={logic.all(values: [selected.annotation != null, logic.any(values: queries.runs.value.scenes)])}>
+                  <foreach items={queries.runs.value.scenes} let="found" key={found.id}>
+                    <MikroScene value={logic.coalesce(values: [{object: found.id, __identifier: "@mikro/scene"}])} className="h-full">
                     <div className="flex h-full">
-                      <div className="min-w-0 flex-1">
-                        <MikroSceneViewport height="100%" sliders={false} />
+                        <div className="min-w-0 flex-1">
+                          <MikroSceneViewport height="100%" sliders={false} />
+                        </div>
+                        <div className="flex w-[15rem] shrink-0 flex-col gap-2 overflow-y-auto border-l p-2">
+                          <p className="text-xs font-medium text-muted-foreground">Show</p>
+                          <MikroSceneLayers height="100%" />
+                        </div>
                       </div>
-                      <div className="flex w-[15rem] shrink-0 flex-col gap-2 overflow-y-auto border-l p-2">
-                        <p className="text-xs font-medium text-muted-foreground">Show</p>
-                        <MikroSceneLayers height="100%" />
-                      </div>
+                    </MikroScene>
+                  </foreach>
+                  <else when={selected.annotation != null}>
+                    <div className="flex h-full flex-col items-center justify-center gap-3 p-6">
+                      <Empty icon="box" title="Not segmented yet" description="This path has no AIS scene yet. Segment it to see its AIS and organelles here." />
+                      <Button
+                        icon={self.tasks.segment_ais_tube_into_scene.running ? "loader" : "play"}
+                        disabled={self.tasks.segment_ais_tube_into_scene.running}
+                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: logic.coalesce(values: [ais, opened.returns.ais_lens]), cluster_lens: logic.coalesce(values: [organelle, opened.returns.cluster_lens]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into first}
+                      >Segment this path</Button>
                     </div>
-                  </MikroScene>
+                  </else>
+                  <else when={self.tasks.segment_ais_tube_into_scene.returns.scene != null}>
+                    <MikroScene value={self.tasks.segment_ais_tube_into_scene.returns.scene} className="h-full">
+                    <div className="flex h-full">
+                        <div className="min-w-0 flex-1">
+                          <MikroSceneViewport height="100%" sliders={false} />
+                        </div>
+                        <div className="flex w-[15rem] shrink-0 flex-col gap-2 overflow-y-auto border-l p-2">
+                          <p className="text-xs font-medium text-muted-foreground">Show</p>
+                          <MikroSceneLayers height="100%" />
+                        </div>
+                      </div>
+                    </MikroScene>
+                  </else>
                   <else>
                     <div className="flex h-full items-center justify-center p-6">
-                      <Empty icon="box" title="No AIS yet" description="Trace an axon on the left. Its AIS, the organelles inside it and the image round the path show up here in 3D, each a layer to switch on and off." />
+                      <Empty icon="box" title="No AIS yet" description="Trace an axon on the left, or click one you traced. Its AIS, the organelles inside it and the image round the path show up here in 3D, each a layer to switch on and off." />
                     </div>
                   </else>
                 </if>

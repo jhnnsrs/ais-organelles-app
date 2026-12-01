@@ -44,15 +44,17 @@ is read from each lens.
 
 Opened on a z-stack with at least two channels (the blok `ais_organelles_workbench`):
 
-1. Pick the AIS channel and the organelle channel and press **Show**. They open as a 3D
-   scene, the AIS green and the organelle magenta (**Stage Channels**). A pair that was
-   shown before gets its scene back, with the paths traced in it.
+1. The image opens on its default scene, every channel drawn as its default display says.
+   An image without one gets a scene when you press **Open** (**Open Image**), nominated
+   so it opens on it next time; Open also picks the first two channels as the AIS and the
+   organelle channel. Change either with the pickers.
 2. Draw a path along an axon. It is segmented as soon as it is finished (**Segment AIS
    Tube Into Scene**), and the run shows up on the right in a 3D scene of its own: both
    channels cut to the box round the path, the AIS surface, the organelles and the
-   adjusted path, each a layer to switch on and off. Below it are the run's numbers and
-   its organelles. The Tune tab holds the parameters; **Segment the selected path again**
-   re-runs a path with them.
+   adjusted path, each a layer to switch on and off. Click a path you traced before and
+   its latest run's scene shows up instead, or **Segment this path** when it has none.
+   Below are the latest run's numbers and its organelles. The Tune tab holds the
+   parameters; **Segment the selected path again** re-runs a path with them.
 3. **Export CSV** writes the organelles of every path traced in the scene, from the
    latest run of each, to one CSV file in mikro (**Export Organelles**): a row per
    organelle with its path. A path whose AIS holds no organelle adds no row.
