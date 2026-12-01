@@ -54,6 +54,7 @@ from mikro.api.schema import (
     DescendantOfInput,
     DimensionPartInput,
     File,
+    LineageNodeKind,
     MeshCollectionIdentifiesInput,
     MeshLens,
     PartKind,
@@ -96,8 +97,11 @@ __version__ = "0.2.0"
 SPACE = ("z", "y", "x")
 XYZ = ("x", "y", "z")
 
+#: Who this app is to mikro: what its rows' creation records name.
+APP = "ais-organelles-app"
+
 app = App(
-    "ais-organelles-app",
+    APP,
     __version__,
     description="The AIS and the cisternal organelle inside it, segmented along a drawn path",
     author="jhnnsrs",
@@ -550,6 +554,25 @@ query DrawnIn($id: ID!) {
 }
 """
 
+#: The run scenes this app staged for a path, and the scene the path was drawn in.
+_RUNS_OF_PATH = """
+query RunsOfPath($path: ID!, $app: String!) {
+  scenes(filters: {showsDerivedFromAnnotation: $path, createdWithApp: $app}, pagination: {limit: 100}) {
+    id
+    annotationCollection {
+      id
+    }
+  }
+  annotation(id: $path) {
+    collection {
+      scene {
+        id
+      }
+    }
+  }
+}
+"""
+
 #: A scene's paths, each with the tables computed from it.
 _PATHS_OF_SCENE = """
 query PathsOfScene($id: ID!) {
@@ -795,6 +818,43 @@ def segment_ais_tube_into_scene(
     return out.found, scene, out.adjusted_path, out.ais_mesh, out.cluster_mesh, out.cluster_table, out.profile_table
 
 
+@app.action(collections=["segment"])
+def delete_path_results(
+    path: Annotated[PathAnnotation, Description("The PATH whose results go")],
+    *,
+    mikro: Mikro,
+    task: Task,
+) -> Annotated[int, Description("How many objects were deleted")]:
+    """Delete Path Results
+
+    Deletes what this app made from the path: its organelle labels, surfaces and tables, and
+    the 3D scenes of its runs. The path stays, and so does what other apps or people made from it.
+    """
+    data = mikro.rath.query(_RUNS_OF_PATH, {"path": str(path.id), "app": APP}).data or {}
+    drawn_in = ((((data.get("annotation") or {}).get("collection") or {}).get("scene")) or {}).get("id")
+    # Found before the delete: a run scene shows what was made from the path only while it stands.
+    runs = [scene for scene in data.get("scenes") or () if scene["id"] != drawn_in]
+    # Scenes first: a retry after a failure here still finds them, which it would not once the
+    # meshes that make them a run of this path are gone.
+    task.progress(10, f"Deleting {len(runs)} run scene(s)")
+    for scene in runs:
+        # The collection the adjusted path was drawn into: what this app made from it goes with
+        # it; what someone else made from it keeps it standing.
+        collection = (scene.get("annotationCollection") or {}).get("id")
+        if collection is not None:
+            mikro.delete_derived(kind=LineageNodeKind.ANNOTATION_COLLECTION, id=collection, own_only=True)
+            if mikro.preflight_delete_annotation_collection(id=collection).needs_cascade:
+                task.log(f"Kept the drawing of scene {scene['id']}: something another app or a person made from it stands")
+                collection = None
+        mikro.delete_scene(id=scene["id"])
+        if collection is not None:
+            mikro.delete_annotation_collection(id=collection)
+    task.progress(50, "Deleting what was made from the path")
+    deleted = mikro.delete_derived(kind=LineageNodeKind.ANNOTATION, id=path.id, own_only=True)
+    task.progress(100, f"Deleted {len(deleted)} result(s) and {len(runs)} scene(s)")
+    return len(deleted) + len(runs)
+
+
 def latest_organelle_table(residents: list[dict[str, Any]]) -> tuple[bool, str | None]:
     """Whether a path was segmented, and the organelle table of its latest run: None when that run found none.
 
@@ -959,8 +1019,8 @@ def compose_instance_maps(
 # there when the panel is opened again. The header exports every path's organelles as CSV.
 WORKBENCH = """
 <Blok kind="agent" context="panel" catalog="https://arkitekt.live/catalogs/orkestrator/v1" chrome="none">
-  <local name="ais" kind="STRUCTURE" identifier="@mikro/arraylens" nullable />
-  <local name="organelle" kind="STRUCTURE" identifier="@mikro/arraylens" nullable />
+  <local name="ais_pick" kind="STRING" nullable />
+  <local name="organelle_pick" kind="STRING" nullable />
   <local name="selected" nullable />
   <local name="diameter" like="self.segment_ais_tube_into_scene.diameter_um" />
   <local name="ais_scale" like="self.segment_ais_tube_into_scene.threshold_scale" />
@@ -970,9 +1030,16 @@ WORKBENCH = """
   <query name="home" service="mikro" document='query AisHome($id: ID!) { arrayDataset(id: $id) { defaultScene { id } } }'>
     <var key="id" value={args.dataset.object} />
   </query>
-  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id } }'>
+  <query name="channels" service="mikro" document='query AisChannelsOf($dataset: ID!) { all: lenses(filters: {kind: ARRAY, dataset: $dataset, cropped: false, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, ordering: [{id: ASC}], pagination: {limit: 24}) { id title ... on ArrayLens { displayColor(format: CSS) } } arrayDataset(id: $dataset) { first: channelLens(index: 0) { id } second: channelLens(index: 1) { id } } }'>
+    <var key="dataset" value={args.dataset.object} />
+  </query>
+  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path, createdWithApp: "ais-organelles-app"}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id } }'>
     <var key="path" value={selected.annotation.object} />
   </query>
+  <Toast task={removed}>
+    <done>The results of the path are deleted.</done>
+    <failed>{removed.error}</failed>
+  </Toast>
   <Toast task={exported}>
     <done>The organelles are exported: the CSV is linked in the header.</done>
     <failed>{exported.error}</failed>
@@ -1008,14 +1075,28 @@ WORKBENCH = """
       <Resizable direction="row" className="min-h-0 flex-1 rounded-2xl border">
         <ResizablePanel defaultSize={50} minSize={30}>
           <div className="flex h-full flex-col">
-            <div className="flex flex-wrap items-end gap-2 border-b p-3">
-              <div className="flex min-w-[10rem] flex-1 flex-col gap-1">
+            <div className="flex flex-wrap items-start gap-4 border-b p-3">
+              <div className="flex min-w-[10rem] flex-1 flex-col gap-1.5">
                 <span className="text-xs text-muted-foreground">AIS channel</span>
-                <StructurePicker identifier="@mikro/arraylens" ward="mikro" bind={ais} value={logic.coalesce(values: [ais, opened.returns.ais_lens])} variables={logic.coalesce(values: [{dataset: args.dataset}])} placeholder="AnkyrinG, NaV" query='query AisChannels($search: String, $values: [ID!], $dataset: ID!, $limit: Int, $offset: Int = 0) { options: lenses(filters: {kind: ARRAY, dataset: $dataset, search: $search, ids: $values, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, pagination: {limit: $limit, offset: $offset}) { value: id label } }' />
+                <RadioGroup bind={ais_pick} value={logic.coalesce(values: [ais_pick, opened.returns.ais_lens.object, queries.channels.value.arrayDataset.first.id])} className="flex flex-col gap-1.5">
+                  <foreach items={queries.channels.value.all} let="lens" key={lens.id}>
+                    <div className="flex items-center gap-2">
+                      <div className="size-3 shrink-0 rounded-full border-[6px]" borderColor={lens.displayColor ?? "#9ca3af"} />
+                      <RadioGroupItem value={lens.id} label={lens.title} />
+                    </div>
+                  </foreach>
+                </RadioGroup>
               </div>
-              <div className="flex min-w-[10rem] flex-1 flex-col gap-1">
+              <div className="flex min-w-[10rem] flex-1 flex-col gap-1.5">
                 <span className="text-xs text-muted-foreground">Organelle channel</span>
-                <StructurePicker identifier="@mikro/arraylens" ward="mikro" bind={organelle} value={logic.coalesce(values: [organelle, opened.returns.cluster_lens])} variables={logic.coalesce(values: [{dataset: args.dataset}])} placeholder="Synaptopodin" query='query OrganelleChannels($search: String, $values: [ID!], $dataset: ID!, $limit: Int, $offset: Int = 0) { options: lenses(filters: {kind: ARRAY, dataset: $dataset, search: $search, ids: $values, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, pagination: {limit: $limit, offset: $offset}) { value: id label } }' />
+                <RadioGroup bind={organelle_pick} value={logic.coalesce(values: [organelle_pick, opened.returns.cluster_lens.object, queries.channels.value.arrayDataset.second.id])} className="flex flex-col gap-1.5">
+                  <foreach items={queries.channels.value.all} let="lens" key={lens.id}>
+                    <div className="flex items-center gap-2">
+                      <div className="size-3 shrink-0 rounded-full border-[6px]" borderColor={lens.displayColor ?? "#9ca3af"} />
+                      <RadioGroupItem value={lens.id} label={lens.title} />
+                    </div>
+                  </foreach>
+                </RadioGroup>
               </div>
               <Button
                 icon={opened.running ? "loader" : "layers"}
@@ -1035,7 +1116,7 @@ WORKBENCH = """
                   value={logic.coalesce(values: [opened.returns.scene, queries.home.value.arrayDataset.defaultScene != null ? {object: queries.home.value.arrayDataset.defaultScene.id, __identifier: "@mikro/scene"} : null])}
                   bind={selected}
                   className="h-full"
-                  onAnnotation={self.segment_ais_tube_into_scene(path: event.annotation, ais_lens: logic.coalesce(values: [ais, opened.returns.ais_lens]), cluster_lens: logic.coalesce(values: [organelle, opened.returns.cluster_lens]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into run}
+                  onAnnotation={self.segment_ais_tube_into_scene(path: event.annotation, ais_lens: logic.coalesce(values: [{object: logic.coalesce(values: [ais_pick, opened.returns.ais_lens.object, queries.channels.value.arrayDataset.first.id]), __identifier: "@mikro/arraylens"}]), cluster_lens: logic.coalesce(values: [{object: logic.coalesce(values: [organelle_pick, opened.returns.cluster_lens.object, queries.channels.value.arrayDataset.second.id]), __identifier: "@mikro/arraylens"}]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into run}
                 >
                   <div className="flex h-full flex-col">
                     <div className="min-h-0 flex-1">
@@ -1048,7 +1129,7 @@ WORKBENCH = """
                         variant="secondary"
                         icon="refresh"
                         disabled={selected.annotation == null || self.tasks.segment_ais_tube_into_scene.running}
-                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: logic.coalesce(values: [ais, opened.returns.ais_lens]), cluster_lens: logic.coalesce(values: [organelle, opened.returns.cluster_lens]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into again}
+                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: logic.coalesce(values: [{object: logic.coalesce(values: [ais_pick, opened.returns.ais_lens.object, queries.channels.value.arrayDataset.first.id]), __identifier: "@mikro/arraylens"}]), cluster_lens: logic.coalesce(values: [{object: logic.coalesce(values: [organelle_pick, opened.returns.cluster_lens.object, queries.channels.value.arrayDataset.second.id]), __identifier: "@mikro/arraylens"}]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into again}
                       >Segment the selected path again</Button>
                     </div>
                   </div>
@@ -1091,7 +1172,22 @@ WORKBENCH = """
                         </div>
                         <div className="flex w-[15rem] shrink-0 flex-col gap-2 overflow-y-auto border-l p-2">
                           <p className="text-xs font-medium text-muted-foreground">Show</p>
-                          <MikroSceneLayers height="100%" />
+                          <div className="min-h-0 flex-1">
+                            <MikroSceneLayers height="100%" />
+                          </div>
+                          <AlertDialog>
+                            <AlertDialogTrigger label={removed.running ? "Deleting" : "Delete these results"} icon={removed.running ? "loader" : "trash"} disabled={removed.running || self.tasks.segment_ais_tube_into_scene.running} />
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle text="Delete the results of this path?" />
+                                <AlertDialogDescription text="The organelle labels, surfaces, tables and 3D scenes this app made from the path are deleted for good. The path stays, and so does what other apps or people made from it." />
+                              </AlertDialogHeader>
+                              <AlertDialogFooter>
+                                <AlertDialogCancel label="Keep them" />
+                                <AlertDialogAction label="Delete" onClick={self.delete_path_results(path: selected.annotation) into removed} />
+                              </AlertDialogFooter>
+                            </AlertDialogContent>
+                          </AlertDialog>
                         </div>
                       </div>
                     </MikroScene>
@@ -1102,7 +1198,7 @@ WORKBENCH = """
                       <Button
                         icon={self.tasks.segment_ais_tube_into_scene.running ? "loader" : "play"}
                         disabled={self.tasks.segment_ais_tube_into_scene.running}
-                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: logic.coalesce(values: [ais, opened.returns.ais_lens]), cluster_lens: logic.coalesce(values: [organelle, opened.returns.cluster_lens]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into first}
+                        onClick={self.segment_ais_tube_into_scene(path: selected.annotation, ais_lens: logic.coalesce(values: [{object: logic.coalesce(values: [ais_pick, opened.returns.ais_lens.object, queries.channels.value.arrayDataset.first.id]), __identifier: "@mikro/arraylens"}]), cluster_lens: logic.coalesce(values: [{object: logic.coalesce(values: [organelle_pick, opened.returns.cluster_lens.object, queries.channels.value.arrayDataset.second.id]), __identifier: "@mikro/arraylens"}]), diameter_um: diameter, threshold_scale: ais_scale, cluster_threshold_scale: organelle_scale, max_same_distance_um: same, min_volume_um3: smallest) into first}
                       >Segment this path</Button>
                     </div>
                   </else>
