@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.3.0 (2026-12-01)
+
+### Features
+
+- The workbench picks the AIS and organelle channels by colour and deletes a path's results
+  ([`d78c2f2`](https://github.com/jhnnsrs/ais-organelles-app/commit/d78c2f245fe19ff72b27e941f1c86cbd1f41680e))
+
+
 ## v0.2.0 (2026-12-01)
 
 ### Bug Fixes
