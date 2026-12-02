@@ -36,7 +36,16 @@ from typing import Annotated, Any
 import numpy as np
 import pandas as pd
 import xarray as xr
-from arkitekt import App, Description, DescriptorOperator, Key, Provides, Requires, Task, run
+from arkitekt import (
+    App,
+    Description,
+    DescriptorOperator,
+    Key,
+    Provides,
+    Requires,
+    Task,
+    run,
+)
 from arkitekt.widgets import StructurePicker
 from mikro import Mikro
 from mikro.api.schema import (
@@ -57,6 +66,8 @@ from mikro.api.schema import (
     LineageNodeKind,
     MeshCollectionIdentifiesInput,
     MeshLens,
+    MetricInput,
+    MetricTargetInput,
     PartKind,
     PreferredView,
     ProjectionMode,
@@ -69,14 +80,17 @@ from mikro.api.schema import (
     TransformationFilter,
     ValueRelation,
 )
-from mikro.arkitekt.specs import N_CHANNELS, N_SPACE_AXES, PathAnnotation, SingleChannelVolume
+from mikro.arkitekt.specs import (
+    N_CHANNELS,
+    N_SPACE_AXES,
+    PathAnnotation,
+    SingleChannelVolume,
+)
 from mikro.arkitekt.widgets import lenses_related_to
 
 from ais_organelles_app import core
-from ais_organelles_app.compose import Overlap, paste
 from ais_organelles_app.centreline import resample_path, simplify, smooth
-from logos import declare_logos, logo_of
-
+from ais_organelles_app.compose import Overlap, paste
 from ais_organelles_app.placement import (
     _REFINED_COLOR,
     _SIMPLIFY,
@@ -90,6 +104,7 @@ from ais_organelles_app.placement import (
     spacing_of,
     write_refined_path,
 )
+from logos import declare_logos, logo_of
 
 # The version of the app. A release is the commit tagged with it (v1.2.3).
 __version__ = "0.4.0"
@@ -312,8 +327,24 @@ class Segmented:
     cluster_box: tuple[np.ndarray, np.ndarray]
 
 
-def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_lens: Any, params: core.Params) -> Segmented:
-    """Segment the AIS and its organelles along `path` and store them: both actions' run."""
+@dataclass
+class Measured:
+    """One run's numbers, not stored yet; the boxes are ``[low, high)`` voxels of each lens."""
+
+    name: str
+    params: core.Params
+    result: core.Result
+    found: AisTubeRun
+    drawn_length_um: float
+    frame_a: PathFrame
+    spacing_a: np.ndarray
+    shape_a: np.ndarray
+    ais_box: tuple[np.ndarray, np.ndarray]
+    cluster_box: tuple[np.ndarray, np.ndarray]
+
+
+def measure_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_lens: Any, params: core.Params) -> Measured:
+    """Segment the AIS and its organelles along `path`, reading only; nothing is written."""
     name = path.name or f"path {path.id}"
     vertices, frame_a, data_a = open_channel(mikro, task, path, ais_lens)
     _, frame_c, data_c = open_channel(mikro, task, path, cluster_lens)
@@ -324,7 +355,8 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
 
     # The box round the path's spline (which can bow out past the vertices) out to the tube,
     # plus half a voxel diagonal (the path is rounded to voxels), then each blur's footprint.
-    drawn = resample_path(vertices, spacing_a, float(spacing_a.min())) / spacing_a
+    drawn_um = resample_path(vertices, spacing_a, float(spacing_a.min()))
+    drawn = drawn_um / spacing_a
     reach = (0.5 * params.diameter_um + float(spacing_a.max()) + 0.5 * float(np.linalg.norm(spacing_a))) / spacing_a
     read_low = np.minimum(drawn.min(axis=0), vertices.min(axis=0)) - reach
     read_high = np.maximum(drawn.max(axis=0), vertices.max(axis=0)) + reach
@@ -358,6 +390,44 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
         f"Organelle threshold {result.threshold:.4g} ({s['organelle_snr']:.1f} σ above the diffuse level "
         f"{b:.4g} ± {noise:.3g}) from {why}; {int(s['cluster_unseeded'])} pieces dropped below {params.seed_k:g} σ."
     )
+    found = tube_run(result, name)
+    found.ais_channel, found.cluster_channel = lens_label(ais_lens), lens_label(cluster_lens)
+    return Measured(
+        name=name, params=params, result=result, found=found,
+        drawn_length_um=float(np.linalg.norm(np.diff(drawn_um, axis=0), axis=1).sum()),
+        frame_a=frame_a, spacing_a=spacing_a, shape_a=shape_a, ais_box=(low_a, high_a), cluster_box=(low_c, high_c),
+    )
+
+
+#: The numbers a run records on the drawn path: key, unit (as pint reads it), value.
+METRICS: tuple[tuple[str, str, Any], ...] = (
+    ("drawn_length", "micrometer", lambda m: m.drawn_length_um),
+    ("ais_length", "micrometer", lambda m: m.result.summary["length_um"]),
+    ("mean_radius", "micrometer", lambda m: m.result.summary["mean_radius_um"]),
+    ("ais_volume", "micrometer**3", lambda m: m.result.summary["ais_volume_um3"]),
+    ("organelle_count", "dimensionless", lambda m: m.result.n_clusters),
+    ("organelle_density", "1/micrometer", lambda m: m.result.summary["density_per_um"]),
+    ("organelle_volume", "micrometer**3", lambda m: m.result.summary["cluster_volume_um3"]),
+    ("organelle_fraction", "dimensionless", lambda m: m.result.summary["cluster_fraction"]),
+)
+
+
+def metrics_of(path: Any, measured: Measured) -> list[MetricInput]:
+    """The run's numbers as metrics on the DRAWN path: the same target on every re-run."""
+    target = MetricTargetInput(identifier="@mikro/annotation", object=str(path.id))
+    return [
+        MetricInput(target=target, key=f"{APP}/{key}", magnitude=float(value(measured)), unit=unit)
+        for key, unit, value in METRICS
+    ]
+
+
+def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_lens: Any, params: core.Params) -> Segmented:
+    """Segment the AIS and its organelles along `path` and store them: both actions' run."""
+    m = measure_along(mikro, task, path, ais_lens, cluster_lens, params)
+    name, result, found = m.name, m.result, m.found
+    frame_a, spacing_a, shape_a = m.frame_a, m.spacing_a, m.shape_a
+    (low_a, high_a), (low_c, high_c) = m.ais_box, m.cluster_box
+    s = result.summary
 
     adjusted = simplify(result.line / spacing_a, spacing_a, _SIMPLIFY * float(spacing_a.min())) + low_a
     adjusted_path = write_refined_path(
@@ -429,8 +499,7 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
         derived_from=parent,
     )
 
-    found = tube_run(result, name)
-    found.ais_channel, found.cluster_channel = lens_label(ais_lens), lens_label(cluster_lens)
+    mikro.create_metrics(metrics_of(path, m))
     return Segmented(
         name=name, adjusted_path=adjusted_path, ais_mesh=ais_mesh.lens(), cluster_mesh=cluster_mesh.lens() if cluster_mesh else None,
         cluster_labels=cluster_labels, cluster_table=cluster_table, profile_table=profile_table, found=found, ais_box=(low_a, high_a), cluster_box=(low_c, high_c),

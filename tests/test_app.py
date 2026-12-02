@@ -32,7 +32,7 @@ from mikro.api.schema import (
 )
 
 from ais_organelles_app import core
-from app import SPACE, XYZ, app, segment_ais_tube_along_path
+from app import SPACE, XYZ, app, measure_along, segment_ais_tube_along_path
 
 
 def system(names: str, system_id: str, unit: str | None = None) -> CoordinateSystem:
@@ -111,6 +111,7 @@ class StubMikro:
         self.meshes: list[dict[str, Any]] = []
         self.tables: list[dict[str, Any]] = []
         self.arrays: list[dict[str, Any]] = []
+        self.metrics: list[Any] = []
 
     def query(self, document, variables):
         if "RefinedOf" in document:
@@ -152,6 +153,10 @@ class StubMikro:
         self.arrays.append(kwargs)
         return ns(id=f"array-{len(self.arrays)}")
 
+    def create_metrics(self, metrics):
+        self.metrics.extend(metrics)
+        return tuple(metrics)
+
     def create_table_dataset(self, **kwargs):
         self.tables.append(kwargs)
         return ns(id="table", axis_names=tuple(c.name for c in kwargs["columns"] if c.axis_type == AxisType.INDEX))
@@ -174,7 +179,16 @@ def test_two_channels_on_two_grids_read_only_round_the_path():
     ais_lens = StubLens(ais, image_a, "ais", synth.spacing)
     cluster_lens = StubLens(cluster[:, ::2, ::2].copy(), image_c, "cluster", spacing_c)
 
+    # Measuring alone writes nothing: what the folder analysis runs.
+    measured = measure_along(mikro, Task.local(), path, ais_lens, cluster_lens, core.Params())
+    assert not (mikro.annotations or mikro.meshes or mikro.tables or mikro.arrays or mikro.metrics)
+
     *_, first = segment_ais_tube_along_path(path, ais_lens, cluster_lens, mikro=mikro, task=Task.local())
+    # One batch of metrics on the DRAWN path, the same numbers measuring alone found.
+    counted = {m.key.split("/")[1]: m for m in mikro.metrics}
+    assert {str(m.target.object) for m in mikro.metrics} == {"path-1"} and len(counted) == len(mikro.metrics)
+    assert counted["organelle_count"].magnitude == first.count == measured.found.count
+    assert counted["drawn_length"].magnitude > 0 and counted["drawn_length"].unit == "micrometer"
 
     # Only the chunks round the path were fetched, never the whole image.
     for lens in (ais_lens, cluster_lens):
