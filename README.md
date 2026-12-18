@@ -67,8 +67,8 @@ Opened on a z-stack with at least two channels (the blok `ais_organelles_workben
 - the per-organelle table (keyed by `cluster_id`, identified by the organelles' mesh
   collection) and the per-bin AIS profile
 
-Names are plain ("AIS", "Organelles", "AIS Profile", "Adjusted path"): what each is of is
-its lineage. Every surface derives from the AIS lens and the path; the tables from the path
+Outputs carry fixed keys (`ais_surface`, `organelle_surfaces`, `organelle_labels`, `organelles`,
+`ais_profile`); the server names each `<source> › <key>`. Every surface derives from the AIS lens and the path; the tables from the path
 and both lenses (measured, so without geometry). Both lenses must
 be calibrated (a µm voxel size on z, y and x).
 

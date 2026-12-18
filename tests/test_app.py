@@ -53,13 +53,13 @@ DRAWING = system("zyx", "drawing")
 def calibration(system_id: str, spacing: np.ndarray) -> tuple[CoordinateSystem, Any]:
     image = system("czyx", system_id)
     edge = TransformationScaleTransformation(
-        id=f"calibration-{system_id}", kind="SCALE", version=1, input=image, output=PHYSICAL, scale=(1.0, *spacing)
+        id=f"calibration-{system_id}", kind="SCALE", version=1, validity="INFERRED", input=image, output=PHYSICAL, scale=(1.0, *spacing)
     )
     return image, edge
 
 
 ON_SCENE = TransformationByDimensionTransformation(
-    id="scene", kind="BY_DIMENSION", version=1, input=DRAWING, output=PHYSICAL,
+    id="scene", kind="BY_DIMENSION", version=1, validity="VALIDATED", input=DRAWING, output=PHYSICAL,
     inputAxes=tuple("zyx"), outputAxes=tuple("zyx"),
     parts=(TransformationPart(kind="IDENTITY", inputAxes=tuple("zyx"), outputAxes=tuple("zyx"), scale=(), translation=(), affine=()),),
 )
@@ -111,7 +111,7 @@ class StubMikro:
         self.meshes: list[dict[str, Any]] = []
         self.tables: list[dict[str, Any]] = []
         self.arrays: list[dict[str, Any]] = []
-        self.metrics: list[Any] = []
+        self.scalars: list[Any] = []
 
     def query(self, document, variables):
         if "RefinedOf" in document:
@@ -144,20 +144,20 @@ class StubMikro:
         self.annotations[int(str(id).split("-")[1]) - 1].update(changes)
         return ns(id=id)
 
-    def create_mesh_collection(self, **kwargs):
+    def create_derived_mesh_collection(self, **kwargs):
         self.meshes.append(kwargs)
         number = len(self.meshes)
         return ns(id=f"collection-{number}", lens=lambda: ns(id=f"collection-{number}"))
 
-    def create_array_dataset(self, **kwargs):
+    def create_derived_array_dataset(self, **kwargs):
         self.arrays.append(kwargs)
         return ns(id=f"array-{len(self.arrays)}")
 
-    def create_metrics(self, metrics):
-        self.metrics.extend(metrics)
-        return tuple(metrics)
+    def create_scalar_datasets(self, scalars):
+        self.scalars.extend(scalars)
+        return tuple(scalars)
 
-    def create_table_dataset(self, **kwargs):
+    def create_derived_table_dataset(self, **kwargs):
         self.tables.append(kwargs)
         return ns(id="table", axis_names=tuple(c.name for c in kwargs["columns"] if c.axis_type == AxisType.INDEX))
 
@@ -181,18 +181,23 @@ def test_two_channels_on_two_grids_read_only_round_the_path():
 
     # Measuring alone writes nothing: what the folder analysis runs.
     measured = measure_along(mikro, Task.local(), path, ais_lens, cluster_lens, core.Params())
-    assert not (mikro.annotations or mikro.meshes or mikro.tables or mikro.arrays or mikro.metrics)
+    assert not (mikro.annotations or mikro.meshes or mikro.tables or mikro.arrays or mikro.scalars)
+    # Each run reads only the chunks round the path, never the whole image.
+    def read_round_the_path() -> None:
+        for lens in (ais_lens, cluster_lens):
+            assert 0 < lens.store.fetched < 0.5 * lens.store.volume.size, f"{lens.id}: {lens.store.fetched} of {lens.store.volume.size}"
+            lens.store.fetched = 0
+
+    read_round_the_path()
 
     *_, first = segment_ais_tube_along_path(path, ais_lens, cluster_lens, mikro=mikro, task=Task.local())
-    # One batch of metrics on the DRAWN path, the same numbers measuring alone found.
-    counted = {m.key.split("/")[1]: m for m in mikro.metrics}
-    assert {str(m.target.object) for m in mikro.metrics} == {"path-1"} and len(counted) == len(mikro.metrics)
+    # One batch of scalars derived from the DRAWN path, the same numbers measuring alone found.
+    counted = {m.key.split("/")[1]: m for m in mikro.scalars}
+    assert {str(m.derived_from[0].annotation) for m in mikro.scalars} == {"path-1"} and len(counted) == len(mikro.scalars)
     assert counted["organelle_count"].magnitude == first.count == measured.found.count
     assert counted["drawn_length"].magnitude > 0 and counted["drawn_length"].unit == "micrometer"
 
-    # Only the chunks round the path were fetched, never the whole image.
-    for lens in (ais_lens, cluster_lens):
-        assert 0 < lens.store.fetched < 0.5 * lens.store.volume.size, f"{lens.id}: {lens.store.fetched} of {lens.store.volume.size}"
+    read_round_the_path()
     # And the crop held everything the flight reads: every organelle is found, as on the unpadded volume.
     assert first.count == len(synth.organelles), f"{first.count} found, mean radius {first.mean_radius} µm"
     # The AIS surface and the organelles: meshes in xyz, BY_DIMENSION to the AIS lens.

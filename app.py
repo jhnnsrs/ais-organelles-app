@@ -66,11 +66,10 @@ from mikro.api.schema import (
     LineageNodeKind,
     MeshCollectionIdentifiesInput,
     MeshLens,
-    MetricInput,
-    MetricTargetInput,
     PartKind,
     PreferredView,
     ProjectionMode,
+    ScalarInput,
     Scene,
     SegmentationInput,
     SegmentationKind,
@@ -105,6 +104,7 @@ from ais_organelles_app.placement import (
     write_refined_path,
 )
 from logos import declare_logos, logo_of
+from mikro.scalars import DerivationKey
 
 # The version of the app. A release is the commit tagged with it (v1.2.3).
 __version__ = "0.4.0"
@@ -188,12 +188,12 @@ def to_lens_xyz(meshes: dict[int, core.Mesh], low: np.ndarray, shape: np.ndarray
     return out
 
 
-def upload_surfaces(mikro: Mikro, lens: Any, path: Any, surfaces: dict[int, core.Mesh], name: str) -> Any:
+def upload_surfaces(mikro: Mikro, lens: Any, path: Any, surfaces: dict[int, core.Mesh], key: str) -> Any:
     """One mesh collection in `lens`' voxels: BY_DIMENSION by axis name, and the path as a parent."""
     from fabriks import build_collection
 
-    return mikro.create_mesh_collection(
-        name=name,
+    return mikro.create_derived_mesh_collection(
+        key=DerivationKey(key),
         # `axes` names the vertex slots: left out, the viewer guesses and transposes.
         store=build_collection(surfaces, levels=2, axes=XYZ),
         axes=list(XYZ),
@@ -399,8 +399,8 @@ def measure_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
     )
 
 
-#: The numbers a run records on the drawn path: key, unit (as pint reads it), value.
-METRICS: tuple[tuple[str, str, Any], ...] = (
+#: The numbers a run records about the drawn path: key, unit (as pint reads it), value.
+SCALARS: tuple[tuple[str, str, Any], ...] = (
     ("drawn_length", "micrometer", lambda m: m.drawn_length_um),
     ("ais_length", "micrometer", lambda m: m.result.summary["length_um"]),
     ("mean_radius", "micrometer", lambda m: m.result.summary["mean_radius_um"]),
@@ -412,12 +412,12 @@ METRICS: tuple[tuple[str, str, Any], ...] = (
 )
 
 
-def metrics_of(path: Any, measured: Measured) -> list[MetricInput]:
-    """The run's numbers as metrics on the DRAWN path: the same target on every re-run."""
-    target = MetricTargetInput(identifier="@mikro/annotation", object=str(path.id))
+def scalars_of(path: Any, measured: Measured) -> list[ScalarInput]:
+    """The run's numbers as scalars derived from the DRAWN path: the same source on every re-run."""
+    source = AnnotationDerivedFromInput(annotation=str(path.id))
     return [
-        MetricInput(target=target, key=f"{APP}/{key}", magnitude=float(value(measured)), unit=unit)
-        for key, unit, value in METRICS
+        ScalarInput(key=f"{APP}/{key}", magnitude=float(value(measured)), unit=unit, derived_from=(source,))
+        for key, unit, value in SCALARS
     ]
 
 
@@ -436,21 +436,20 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
     )
 
     task.progress(60, "Uploading the surfaces")
-    # Plain names: which path and lenses a collection comes from is its lineage.
-    ais_mesh = upload_surfaces(mikro, ais_lens, path, to_lens_xyz({1: result.ais_mesh}, low_a, shape_a), "AIS")
+    ais_mesh = upload_surfaces(mikro, ais_lens, path, to_lens_xyz({1: result.ais_mesh}, low_a, shape_a), "ais_surface")
     cluster_mesh = None
     if result.meshes:
         cluster_mesh = upload_surfaces(
-            mikro, ais_lens, path, to_lens_xyz(result.meshes, low_a, shape_a), "Organelles"
+            mikro, ais_lens, path, to_lens_xyz(result.meshes, low_a, shape_a), "organelle_surfaces"
         )
 
     cluster_labels = None
     if result.n_clusters:
         # On the AIS crop's grid, ids = the table's cluster_id: what `compose_instance_maps` pastes back.
-        cluster_labels = mikro.create_array_dataset(
+        cluster_labels = mikro.create_derived_array_dataset(
             data=xr.DataArray(result.labels.astype(np.uint32), dims=list(SPACE)),
             scales=[],
-            name="Organelle labels",
+            key=DerivationKey("organelle_labels"),
             axes=list(SPACE),
             derived_from=[
                 ais_lens.derive_crop(dict(zip(SPACE, map(float, low_a), strict=True)), value_relation=ValueRelation.CATEGORIZED),
@@ -464,8 +463,7 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
         f"diameter {params.diameter_um:g} µm, AIS Otsu ×{params.ais_scale:g}, organelle threshold ×{params.organelle_scale:g} "
         f"above the diffuse level, pieces within {params.max_same_distance_um:g} µm one organelle"
     )
-    # Measured along the path on both lenses: lineage without geometry (UNMAPPABLE), so the
-    # plain names need not say which path or images a table is of.
+    # Measured along the path on both lenses: lineage without geometry (UNMAPPABLE).
     parent = [
         AnnotationDerivedFromInput(annotation=path.id, value_relation=ValueRelation.TRANSFORMED),
         *(
@@ -478,8 +476,8 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
         identified = [
             MeshCollectionIdentifiesInput(kind="MESH_COLLECTION", mesh_collection=cluster_mesh.id, name="mesh object_id -> cluster_id")
         ]
-        cluster_table = mikro.create_table_dataset(
-            name="Organelles",
+        cluster_table = mikro.create_derived_table_dataset(
+            key=DerivationKey("organelles"),
             data=result.clusters.reset_index(drop=True),
             columns=_columns("cluster_id", _CLUSTER_LONG, identified),
             description=(
@@ -488,8 +486,8 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
             ),
             derived_from=parent,
         )
-    profile_table = mikro.create_table_dataset(
-        name="AIS Profile",
+    profile_table = mikro.create_derived_table_dataset(
+        key=DerivationKey("ais_profile"),
         data=result.bins.reset_index(drop=True),
         columns=_columns("bin", _BIN_LONG),
         description=(
@@ -499,7 +497,7 @@ def segment_along(mikro: Mikro, task: Task, path: Any, ais_lens: Any, cluster_le
         derived_from=parent,
     )
 
-    mikro.create_metrics(metrics_of(path, m))
+    mikro.create_scalar_datasets(scalars_of(path, m))
     return Segmented(
         name=name, adjusted_path=adjusted_path, ais_mesh=ais_mesh.lens(), cluster_mesh=cluster_mesh.lens() if cluster_mesh else None,
         cluster_labels=cluster_labels, cluster_table=cluster_table, profile_table=profile_table, found=found, ais_box=(low_a, high_a), cluster_box=(low_c, high_c),
@@ -1056,10 +1054,10 @@ def compose_instance_maps(
         task.log(f"{clashes} voxels were claimed by two maps; {overlap.value.lower()} kept them.")
 
     task.progress(92, "Uploading the composite")
-    composite = mikro.create_array_dataset(
+    composite = mikro.create_derived_array_dataset(
         data=xr.DataArray(target, dims=list(SPACE)),
         scales=[],
-        name=f"Instances of {lens_label(lens)}",
+        key=DerivationKey("instances"),
         axes=list(SPACE),
         derived_from=[
             lens.derive_crop({axis: 0.0 for axis in SPACE}, value_relation=ValueRelation.CATEGORIZED),
@@ -1068,8 +1066,8 @@ def compose_instance_maps(
         ],
         anchors=[CoordinateAnchorInput(axis_anchors=[], segmentation=SegmentationInput(kind=SegmentationKind.INSTANCE))],
     )
-    sources = mikro.create_table_dataset(
-        name="Instance sources",
+    sources = mikro.create_derived_table_dataset(
+        key=DerivationKey("instance_sources"),
         data=pd.DataFrame(rows, columns=["instance_id", "source_dataset", "source_name", "source_id"]),
         columns=[ColumnInput(name="instance_id", axis_type=AxisType.INDEX, long_name="instance id")],
         description=f"Per id of '{composite.name}': the instance map and the id it came from.",
@@ -1105,7 +1103,7 @@ WORKBENCH = """
   <query name="channels" service="mikro" document='query AisChannelsOf($dataset: ID!) { all: lenses(filters: {kind: ARRAY, dataset: $dataset, cropped: false, requires: [{key: "@mikro/n_channels", operator: LTE, value: 1}, {key: "@mikro/n_space_axes", operator: EQUALS, value: 3}]}, ordering: [{id: ASC}], pagination: {limit: 24}) { id title ... on ArrayLens { displayColor(format: CSS) } } arrayDataset(id: $dataset) { first: channelLens(index: 0) { id } second: channelLens(index: 1) { id } } }'>
     <var key="dataset" value={args.dataset.object} />
   </query>
-  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path, createdWithApp: "ais-organelles-app"}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id createdThrough { organelles: tableDatasets(filters: {name: {exact: "Organelles"}}, pagination: {limit: 1}) { id rowCount } profile: tableDatasets(filters: {name: {exact: "AIS Profile"}}, pagination: {limit: 1}) { id description } } } }'>
+  <query name="runs" service="mikro" poll={5} document='query AisRuns($path: ID) { scenes(filters: {showsDerivedFromAnnotation: $path, createdWithApp: "ais-organelles-app"}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id createdThrough { organelles: tableDatasets(filters: {key: "organelles"}, pagination: {limit: 1}) { id rowCount } profile: tableDatasets(filters: {key: "ais_profile"}, pagination: {limit: 1}) { id description } } } }'>
     <var key="path" value={selected.annotation.object} />
   </query>
   <Toast task={removed}>
