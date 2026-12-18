@@ -2,6 +2,20 @@
 
 <!-- version list -->
 
+## v0.5.0 (2026-12-18)
+
+### Bug Fixes
+
+- Derived outputs carry a key and the run's numbers are scalars derived from the drawn path, on
+  arkitekt 19.9, rekuest 19.7 and mikro 16.2
+  ([`3d884e5`](https://github.com/jhnnsrs/ais-organelles-app/commit/3d884e597e79e9bcb9e47e5464ce05367bd098dd))
+
+### Features
+
+- A run records its numbers as metrics on the drawn path, AIS volume among them
+  ([`08ba121`](https://github.com/jhnnsrs/ais-organelles-app/commit/08ba121809eb34503069238c37245e57db4bc686))
+
+
 ## v0.4.0 (2026-12-01)
 
 ### Features

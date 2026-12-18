@@ -107,7 +107,7 @@ from logos import declare_logos, logo_of
 from mikro.scalars import DerivationKey
 
 # The version of the app. A release is the commit tagged with it (v1.2.3).
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 SPACE = ("z", "y", "x")
 XYZ = ("x", "y", "z")
